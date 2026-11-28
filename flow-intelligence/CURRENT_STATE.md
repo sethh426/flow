@@ -13,11 +13,14 @@ non-retryable `video_start_outcome_unknown` instead of issuing another paid
 request. Exhausted retries preserve that distinction.
 
 Focused tests cover new dispatch, active lease, Firestore Timestamp-style
-leases, expired/missing operation identity, resume from a saved operation, and
-the retry-exhaustion outcome. CI is pending. This is source-only on an isolated
-branch: no provider request, live authenticated job, Firebase deployment, or
-production capability has been verified. The OVH sidecar's `productionJobs`
-status remains a separate deployment boundary.
+leases, expired/missing operation identity, resume from a saved operation,
+worker-level fail-closed recovery, and retry exhaustion. The Recovery integrity
+workflow passed on the source/test commit `4aeef91` on November 28: TypeScript
+build, 23/23 Studio backend tests, 5/5 OVH tests, 32/32 floating Studio browser
+tests, and DeepScan all passed. This is source-only on an isolated branch: no
+provider request, live authenticated job, Firebase deployment, or production
+capability has been verified. The OVH sidecar's `productionJobs` status remains
+a separate deployment boundary.
 
 # Historical current state — 2026-10-26
 
