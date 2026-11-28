@@ -1264,23 +1264,38 @@ test("Veo retry resumes a stored operation without starting another paid generat
 
   const operationName =
     "projects/flow-test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-001/operations/existing-op";
-  const store = new Map([[jobId, {
-    userId: "verified-owner",
-    projectId: "project-video-retry",
-    status: "running",
-    stage: "generating_video",
-    progress: 10,
-    videoAttemptCharged: true,
-    videoOperationName: operationName,
-    projectSnapshot: {
-      ...productionProject,
-      production: {
-        generateNarration: false,
-        generateVisuals: false,
-        generateFootage: true,
-      },
+  const ambiguousJobId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const projectSnapshot = {
+    ...productionProject,
+    production: {
+      generateNarration: false,
+      generateVisuals: false,
+      generateFootage: true,
     },
-  }]]);
+  };
+  const store = new Map([
+    [jobId, {
+      userId: "verified-owner",
+      projectId: "project-video-retry",
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoOperationName: operationName,
+      projectSnapshot,
+    }],
+    [ambiguousJobId, {
+      userId: "verified-owner",
+      projectId: "project-video-ambiguous",
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(Date.now() - 1),
+      projectSnapshot,
+    }],
+  ]);
   const mp4 = Buffer.from("retried-veo-mp4");
   const videoObject = {
     name: `studio-users/verified-owner/jobs/${jobId}/veo/result.mp4`,
@@ -1346,6 +1361,13 @@ test("Veo retry resumes a stored operation without starting another paid generat
     assert.equal(startCalls, 0);
     assert.equal(store.get(jobId).stage, "ready_for_render");
     assert.equal(store.get(jobId).footage.operationName, operationName);
+
+    await prepareProductionJob({ userId: "verified-owner", jobId: ambiguousJobId });
+    const ambiguous = store.get(ambiguousJobId);
+    assert.equal(ambiguous.status, "failed");
+    assert.equal(ambiguous.failure.code, "video_start_outcome_unknown");
+    assert.equal(ambiguous.failure.retryable, false);
+    assert.equal(startCalls, 0);
   } finally {
     for (const stub of stubs.reverse()) stub.mock.restore();
     for (const [key, value] of Object.entries({
