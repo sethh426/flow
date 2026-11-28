@@ -20,7 +20,11 @@ const {
   productionJobCompleteSchema,
   handleProductionJobRequest,
 } = require("../dist/production-jobs");
-const { prepareProductionJob, markProductionJobRetriesExhausted } = require("../dist/production-worker");
+const {
+  prepareProductionJob,
+  markProductionJobRetriesExhausted,
+  decideVideoAttempt,
+} = require("../dist/production-worker");
 
 const brief = {
   prompt: "A coffee mug launch",
@@ -760,7 +764,17 @@ test("generated narration is served only through the authenticated job path", as
 
 test("exhausted task retries move a running production job to an honest terminal failure", async () => {
   const jobId = "77777777-7777-4777-8777-777777777777";
-  const store = new Map([[jobId, { status: "running", stage: "generating_narration", progress: 10 }]]);
+  const ambiguousJobId = "88888888-8888-4888-8888-888888888888";
+  const store = new Map([
+    [jobId, { status: "running", stage: "generating_narration", progress: 10 }],
+    [ambiguousJobId, {
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+    }],
+  ]);
   const stubs = [];
   try {
     stubs.push(mock.method(getFirestore(), "collection", () => ({
@@ -784,11 +798,17 @@ test("exhausted task retries move a running production job to an honest terminal
     })));
 
     await markProductionJobRetriesExhausted({ userId: "verified-owner", jobId });
+    await markProductionJobRetriesExhausted({ userId: "verified-owner", jobId: ambiguousJobId });
     const failed = store.get(jobId);
     assert.equal(failed.status, "failed");
     assert.equal(failed.stage, "failed");
     assert.equal(failed.failure.code, "worker_retries_exhausted");
     assert.equal(failed.failure.retryable, true);
+    const ambiguous = store.get(ambiguousJobId);
+    assert.equal(ambiguous.status, "failed");
+    assert.equal(ambiguous.failure.code, "video_start_outcome_unknown");
+    assert.equal(ambiguous.failure.retryable, false);
+    assert.equal(ambiguous.videoStartState, "unknown");
   } finally {
     for (const stub of stubs.reverse()) stub.mock.restore();
   }
@@ -997,6 +1017,42 @@ test("generated scene visuals are served only through the authenticated job path
   }
 });
 
+
+test("Veo attempt decisions never resubmit an ambiguous paid provider start", () => {
+  const now = Date.now();
+  const operationName =
+    "projects/flow-test-project/locations/us-central1/publishers/google/models/veo-3.1-fast-generate-001/operations/op-1";
+  assert.deepEqual(decideVideoAttempt({}, now), { kind: "charge" });
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now + 60_000),
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: { toMillis: () => now + 60_000 },
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now - 1),
+    }, now),
+    { kind: "unknown" },
+  );
+  assert.deepEqual(decideVideoAttempt({ videoAttemptCharged: true }, now), { kind: "unknown" });
+  assert.deepEqual(
+    decideVideoAttempt({ videoAttemptCharged: true, videoOperationName: operationName }, now),
+    { kind: "resume", operationName },
+  );
+});
 
 test("production worker starts Veo once, polls the persisted operation, and records private footage", async () => {
   const jobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
