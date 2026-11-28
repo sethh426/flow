@@ -1,4 +1,25 @@
-# Current State — 2026-10-26
+# Current State — 2026-11-28
+
+## Veo provider-start idempotency guard — 2026-11-28 (review candidate)
+
+The Firebase production worker previously reserved the per-user video quota,
+called Vertex AI `predictLongRunning`, and only then persisted the provider
+operation name. If the provider accepted a paid request but the worker lost
+the response before saving that name, a Cloud Tasks retry could submit a second
+billable generation. The candidate guard records a short dispatch lease before
+the request, resumes only when an operation name is persisted, backs off while
+a dispatch lease is active, and marks an expired/ambiguous start as a
+non-retryable `video_start_outcome_unknown` instead of issuing another paid
+request. Exhausted retries preserve that distinction.
+
+Focused tests cover new dispatch, active lease, Firestore Timestamp-style
+leases, expired/missing operation identity, resume from a saved operation, and
+the retry-exhaustion outcome. CI is pending. This is source-only on an isolated
+branch: no provider request, live authenticated job, Firebase deployment, or
+production capability has been verified. The OVH sidecar's `productionJobs`
+status remains a separate deployment boundary.
+
+# Historical current state — 2026-10-26
 
 ## Full video decode release gate — 2026-10-30 (source review)
 
