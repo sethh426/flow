@@ -73,7 +73,7 @@ export function buildReceipt({
       secretEnvironmentNames,
       hostCanaryVisible: false,
       readOnlyMounts: ["/usr/src/app/isolated-read-task.mjs", SOURCE_PATH],
-      writableMounts: ["/out"],
+      writableMounts: ["/tmp"],
       rootFilesystem: "read-only",
       capabilities: "all-dropped",
       noNewPrivileges: true,
