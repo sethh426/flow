@@ -6,9 +6,9 @@ import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const SOURCE_PATH = "/input/PROTOCOL_HIGHLAND.md";
-const TASK_PATH = "/worker/isolated-read-task.mjs";
-const OUTPUT_PATH = "/out/receipt.json";
+const SOURCE_PATH = "/usr/src/app/PROTOCOL_HIGHLAND.md";
+const TASK_PATH = "/usr/src/app/isolated-read-task.mjs";
+const OUTPUT_PATH = "/tmp/receipt.json";
 const ALLOWED_SOURCE = "flow-intelligence/PROTOCOL_HIGHLAND.md";
 
 function requireCondition(condition, message) {
@@ -72,7 +72,7 @@ export function buildReceipt({
       networkInterfaces: [...interfaceNames].sort(),
       secretEnvironmentNames,
       hostCanaryVisible: false,
-      readOnlyMounts: ["/worker/isolated-read-task.mjs", SOURCE_PATH],
+      readOnlyMounts: ["/usr/src/app/isolated-read-task.mjs", SOURCE_PATH],
       writableMounts: ["/out"],
       rootFilesystem: "read-only",
       capabilities: "all-dropped",
