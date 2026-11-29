@@ -1,0 +1,88 @@
+name: Isolated worker proof
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/isolated-worker-proof.yml"
+      - "scripts/agents/isolated-read-task.mjs"
+      - "scripts/agents/isolated-read-task.test.mjs"
+      - "flow-intelligence/PROTOCOL_HIGHLAND.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test worker receipt policy
+        run: node --test scripts/agents/isolated-read-task.test.mjs
+
+      - name: Prepare the only writable host mount
+        run: |
+          mkdir -p "$RUNNER_TEMP/flow-worker-output"
+          chmod 700 "$RUNNER_TEMP/flow-worker-output"
+
+      - name: Execute one allowlisted task in a credential-free container
+        shell: bash
+        env:
+          FLOW_WORKER_HOST_CANARY: "host-only-sentinel-not-a-secret"
+        run: |
+          set -euo pipefail
+          docker pull node:22-alpine
+          image_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-alpine)"
+          [[ "$image_ref" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --pids-limit 64 \
+            --memory 256m \
+            --cpus 1 \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/agents/isolated-read-task.mjs,dst=/usr/src/app/isolated-read-task.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/flow-intelligence/PROTOCOL_HIGHLAND.md,dst=/usr/src/app/PROTOCOL_HIGHLAND.md,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/flow-worker-output,dst=/tmp" \
+            --env "WORKER_IMAGE_REF=$image_ref" \
+            "$image_ref" node /worker/isolated-read-task.mjs
+
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const receipt = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/flow-worker-output/receipt.json", "utf8"));
+          assert.equal(receipt.status, "completed");
+          assert.equal(receipt.taskId, "flow-isolated-public-read-v1");
+          assert.equal(receipt.source.path, "flow-intelligence/PROTOCOL_HIGHLAND.md");
+          assert.match(receipt.source.sha256, /^[a-f0-9]{64}$/);
+          assert.equal(receipt.sandbox.network, "none");
+          assert.deepEqual(receipt.sandbox.secretEnvironmentNames, []);
+          assert.equal(receipt.sandbox.hostCanaryVisible, false);
+          assert.deepEqual(receipt.sandbox.writableMounts, ["/out"]);
+          assert.match(receipt.worker.imageRef, /^node@sha256:[a-f0-9]{64}$/);
+          console.log(JSON.stringify(receipt, null, 2));
+          NODE
+
+      - name: Upload the proof receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-worker-proof
+          path: \${{ runner.temp }}/flow-worker-output/receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
