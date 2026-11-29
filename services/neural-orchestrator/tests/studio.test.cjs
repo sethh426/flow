@@ -24,6 +24,8 @@ const {
   prepareProductionJob,
   markProductionJobRetriesExhausted,
   decideVideoAttempt,
+  PRODUCTION_WORKER_TIMEOUT_SECONDS,
+  VIDEO_START_LEASE_MS,
 } = require("../dist/production-worker");
 
 const brief = {
@@ -1020,6 +1022,9 @@ test("generated scene visuals are served only through the authenticated job path
 
 test("Veo attempt decisions never resubmit an ambiguous paid provider start", () => {
   const now = Date.now();
+  assert.equal(PRODUCTION_WORKER_TIMEOUT_SECONDS, 1800);
+  assert.equal(VIDEO_START_LEASE_MS, (PRODUCTION_WORKER_TIMEOUT_SECONDS + 60) * 1000);
+  assert.ok(VIDEO_START_LEASE_MS > PRODUCTION_WORKER_TIMEOUT_SECONDS * 1000);
   const operationName =
     "projects/flow-test-project/locations/us-central1/publishers/google/models/veo-3.1-fast-generate-001/operations/op-1";
   assert.deepEqual(decideVideoAttempt({}, now), { kind: "charge" });
@@ -1036,6 +1041,14 @@ test("Veo attempt decisions never resubmit an ambiguous paid provider start", ()
       videoAttemptCharged: true,
       videoStartState: "dispatching",
       videoStartLeaseUntil: { toMillis: () => now + 60_000 },
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now + VIDEO_START_LEASE_MS),
     }, now),
     { kind: "in_progress" },
   );
