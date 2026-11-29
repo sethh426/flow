@@ -219,6 +219,17 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
 
     const outputPrefix = `studio-users/${task.userId}/jobs/${task.jobId}/veo/`;
     const outputStorageUri = `gs://${bucketName}/${outputPrefix}`;
+    const tokenResponse = await fetch(
+      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+      { headers: { "Metadata-Flavor": "Google" } },
+    );
+    if (!tokenResponse.ok) throw new Error("vertex-auth-unavailable");
+    const tokenJson = z.object({ access_token: z.string().min(1) }).parse(
+      await tokenResponse.json(),
+    );
+    const endpoint =
+      `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}`;
+
     const admitted = await db.runTransaction(async (transaction) => {
       const latest = await transaction.get(ref);
       if (!latest.exists) return { kind: "missing" as const };
@@ -280,17 +291,6 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
     if (admitted.kind === "in_progress")
       throw new Error("video-start-in-progress");
     if (admitted.kind !== "ok") return;
-
-    const tokenResponse = await fetch(
-      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
-      { headers: { "Metadata-Flavor": "Google" } },
-    );
-    if (!tokenResponse.ok) throw new Error("vertex-auth-unavailable");
-    const tokenJson = z.object({ access_token: z.string().min(1) }).parse(
-      await tokenResponse.json(),
-    );
-    const endpoint =
-      `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}`;
 
     let operationName = admitted.operationName;
     if (!operationName) {
