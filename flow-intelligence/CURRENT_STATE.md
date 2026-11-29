@@ -1,10 +1,5 @@
 # Current State — 2026-10-26
 
-## Credential-free isolated worker proof — 2026-11-29 (verified substrate)
-
-Recovery integrity run [#208](https://github.com/sethh426/flow/actions/runs/46296550372) passed on the isolated worker branch. One deterministic read-only task ran in a digest-pinned Docker container on an ephemeral GitHub-hosted runner and produced the `isolated-worker-proof` receipt. The receipt verifies loopback-only networking, no credential-like environment variables, an absent host-only canary, two read-only file mounts, a read-only root filesystem, dropped capabilities, no-new-privileges, and `/tmp` as the only writable mount. Six receipt-policy tests passed; the full workflow also passed 22 Studio backend tests, 5 OVH tests, 32 floating Studio browser tests, server-video verification and export.
-
-This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task on a dedicated worker with no production credentials or deploy permissions.
 
 ## Full video decode release gate — 2026-10-30 (source review)
 
@@ -524,3 +519,9 @@ Opening a different draft or starting a new creation clears in-memory image and 
 ### Direct video action release check — 2026-10-26
 
 PR #24 merged after Recovery integrity run 179 passed, including the new saved-draft media isolation test and existing real video export checks. The OVH client build passed, Firebase Hosting deployed 224 files, and the live JavaScript asset includes the `Approve & make video` action. `uniflow.live`, Studio status, and IntoTheBattle returned HTTP 200; unsigned render returned HTTP 401. This verifies deployment and browser tests but not a fresh signed-in click-through on the public site.
+
+## Credential-free isolated worker proof — 2026-11-29 (verified read-only task)
+
+Recovery integrity run [#209](https://github.com/sethh426/flow/actions/runs/46296952605) passed on the isolated-worker branch. One deterministic read-only task ran on an ephemeral GitHub-hosted runner in a container launched by its resolved immutable image digest and produced the `isolated-worker-proof` artifact (ID `15324656299`; SHA-256 `f4364bb03c6658d00152775a2ee45d0c939993da0641c34ba424f7a83a9cf267`). The receipt records the source SHA-256, loopback-only networking, no credential-like environment names, an absent host-only canary, two read-only file mounts, and the resolved worker image digest. The workflow invokes Docker with a read-only root filesystem, all capabilities dropped, no-new-privileges, bounded CPU/memory/processes, and one writable output bind mount at `/tmp`.
+
+This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task that emits a patch artifact to an isolated output mount, followed by host-side patch review and tests.
