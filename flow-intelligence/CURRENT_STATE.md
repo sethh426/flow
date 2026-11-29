@@ -1,8 +1,10 @@
 # Current State — 2026-10-26
 
-## Credential-free isolated worker proof — 2026-11-29 (candidate)
+## Credential-free isolated worker proof — 2026-11-29 (verified substrate)
 
-A separate CI-hosted worker proof is prepared to address the OpenHands controller's unsafe local-host boundary without touching its uncommitted checkout. The existing Recovery integrity workflow now includes one deterministic, read-only task in a digest-pinned Docker container with no network, no host canary or credential-like environment variables, only two read-only file mounts, a bounded resource profile, and one writable receipt mount. The workflow must complete and its receipt must be inspected before this is counted as a successful proof. It does not run OpenHands, call a model, create a persistent queue, or access production. The engineering desktop remains offline, so the controller checkout remains uninspected and untouched.
+Recovery integrity run [#208](https://github.com/sethh426/flow/actions/runs/46296550372) passed on the isolated worker branch. One deterministic read-only task ran in a digest-pinned Docker container on an ephemeral GitHub-hosted runner and produced the `isolated-worker-proof` receipt. The receipt verifies loopback-only networking, no credential-like environment variables, an absent host-only canary, two read-only file mounts, a read-only root filesystem, dropped capabilities, no-new-privileges, and `/tmp` as the only writable mount. Six receipt-policy tests passed; the full workflow also passed 22 Studio backend tests, 5 OVH tests, 32 floating Studio browser tests, server-video verification and export.
+
+This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task on a dedicated worker with no production credentials or deploy permissions.
 
 ## Full video decode release gate — 2026-10-30 (source review)
 
