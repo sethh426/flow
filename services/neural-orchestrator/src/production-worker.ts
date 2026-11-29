@@ -8,6 +8,9 @@ import { z } from "zod";
 
 const studioKey = defineSecret("FLOW_STUDIO_OPENAI_KEY");
 
+export const PRODUCTION_WORKER_TIMEOUT_SECONDS = 1800;
+export const VIDEO_START_LEASE_MS = (PRODUCTION_WORKER_TIMEOUT_SECONDS + 60) * 1000;
+
 const taskSchema = z.object({
   userId: z.string().min(1).max(128),
   jobId: z.string().uuid(),
@@ -267,7 +270,7 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
       transaction.set(ref, {
         videoAttemptCharged: true,
         videoStartState: "dispatching",
-        videoStartLeaseUntil: new Date(Date.now() + 120_000),
+        videoStartLeaseUntil: new Date(Date.now() + VIDEO_START_LEASE_MS),
         stage: "generating_video",
         progress: Math.max(Number(current.progress || 0), 10),
         updatedAt: new Date(),
@@ -654,7 +657,7 @@ export const productionWorker = onTaskDispatched(
     rateLimits: {
       maxConcurrentDispatches: 2,
     },
-    timeoutSeconds: 1800,
+    timeoutSeconds: PRODUCTION_WORKER_TIMEOUT_SECONDS,
     memory: "512MiB",
     secrets: [studioKey],
   },
