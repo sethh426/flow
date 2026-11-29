@@ -1,5 +1,9 @@
 # Current State — 2026-10-26
 
+## Credential-free isolated worker proof — 2026-11-29 (candidate)
+
+A separate CI-hosted worker proof is prepared to address the OpenHands controller's unsafe local-host boundary without touching its uncommitted checkout. The candidate runs one deterministic, read-only task in a digest-pinned Docker container with no network, no host canary or credential-like environment variables, only two read-only file mounts, a bounded resource profile, and one writable receipt mount. The workflow must complete and its receipt must be inspected before this is counted as a successful proof. It does not run OpenHands, call a model, create a persistent queue, or access production. The engineering desktop remains offline, so the controller checkout remains uninspected and untouched.
+
 ## Full video decode release gate — 2026-10-30 (source review)
 
 The OVH renderer now decodes the entire produced MP4 after checking its
