@@ -1,6 +1,6 @@
 # Isolated worker proof
 
-Status: **candidate; CI execution required**.
+Status: **verified for one read-only task** (Recovery integrity run [#209](https://github.com/sethh426/flow/actions/runs/46296952605), November 29, 2026). This does not yet prove a coding-task patch or OpenHands execution.
 
 ## Purpose
 
@@ -11,7 +11,7 @@ touching that controller or requiring a model provider.
 
 ## One-task contract
 
-A GitHub-hosted ephemeral runner launches a digest-pinned Node container with:
+A GitHub-hosted ephemeral runner launches a Node container by its resolved immutable image digest with:
 
 - no network (`--network none`);
 - a read-only root filesystem;
@@ -45,8 +45,8 @@ No production credentials or customer data are used.
 
 ## Next gate
 
-After this proof passes, provision a separate worker identity with no
-production deploy permissions, add a single disposable coding task that writes
-only to an isolated output branch, and test the same confinement boundary
-before any model key is introduced. Do not connect the uncommitted OpenHands
+After this read-only proof passes, provision a separate worker identity with no
+production deploy permissions and run one disposable coding task that writes a
+patch artifact only to an isolated output mount. Review the patch and run tests
+on the host before introducing any model key or granting repository write access. Do not connect the uncommitted OpenHands
 controller or make a model call without a verified cost budget.
