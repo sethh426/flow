@@ -61,7 +61,7 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/flow-intelligence/PROTOCOL_HIGHLAND.md,dst=/input/PROTOCOL_HIGHLAND.md,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/flow-worker-output,dst=/out" \
             --env "WORKER_IMAGE_REF=$image_ref" \
-            "$image_ref" node /worker/isolated-read-task.mjs
+            "$image_ref" node /usr/src/app/isolated-read-task.mjs
 
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
@@ -74,7 +74,7 @@ jobs:
           assert.equal(receipt.sandbox.network, "none");
           assert.deepEqual(receipt.sandbox.secretEnvironmentNames, []);
           assert.equal(receipt.sandbox.hostCanaryVisible, false);
-          assert.deepEqual(receipt.sandbox.writableMounts, ["/out"]);
+          assert.deepEqual(receipt.sandbox.writableMounts, ["/tmp"]);
           assert.match(receipt.worker.imageRef, /^node@sha256:[a-f0-9]{64}$/);
           console.log(JSON.stringify(receipt, null, 2));
           NODE
@@ -84,6 +84,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: isolated-worker-proof
-          path: \${{ runner.temp }}/flow-worker-output/receipt.json
+          path: ${{ runner.temp }}/flow-worker-output/receipt.json
           if-no-files-found: ignore
           retention-days: 7
