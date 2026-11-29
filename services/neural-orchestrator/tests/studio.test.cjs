@@ -1067,7 +1067,7 @@ test("Veo attempt decisions never resubmit an ambiguous paid provider start", ()
   );
 });
 
-test("production worker starts Veo once, polls the persisted operation, and records private footage", async () => {
+test("Veo auth failure retries before quota reservation, then starts once and records private footage", async () => {
   const jobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const savedEnv = {
     project: process.env.GOOGLE_CLOUD_PROJECT,
@@ -1102,6 +1102,7 @@ test("production worker starts Veo once, polls the persisted operation, and reco
     },
   }]]);
   const quota = new Map();
+  let tokenCalls = 0;
   let startCalls = 0;
   let pollCalls = 0;
   const mp4 = Buffer.from("fake-veo-mp4");
@@ -1178,6 +1179,13 @@ test("production worker starts Veo once, polls the persisted operation, and reco
       const target = String(url);
       if (target.startsWith("http://metadata.google.internal/")) {
         assert.equal(options.headers["Metadata-Flavor"], "Google");
+        tokenCalls++;
+        if (tokenCalls === 1) {
+          return new Response(JSON.stringify({ error: "temporarily unavailable" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         return new Response(JSON.stringify({ access_token: "adc-token" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -1214,6 +1222,15 @@ test("production worker starts Veo once, polls the persisted operation, and reco
       throw new Error(`Unexpected fetch ${target}`);
     }));
 
+    await assert.rejects(
+      prepareProductionJob({ userId: "verified-owner", jobId }),
+      /vertex-auth-unavailable/,
+    );
+    assert.equal(store.get(jobId).videoAttemptCharged, undefined);
+    assert.equal(store.get(jobId).videoStartLeaseUntil, undefined);
+    assert.equal(quota.size, 0);
+    assert.equal(startCalls, 0);
+
     await prepareProductionJob({ userId: "verified-owner", jobId });
     const result = store.get(jobId);
     assert.equal(result.stage, "ready_for_render");
@@ -1224,6 +1241,7 @@ test("production worker starts Veo once, polls the persisted operation, and reco
     assert.equal(result.footage.resolution, "720p");
     assert.equal(result.videoOperationName.endsWith("/operations/op-1"), true);
     assert.equal(quota.values().next().value.seconds, 4);
+    assert.equal(tokenCalls, 2);
     assert.equal(startCalls, 1);
     assert.equal(pollCalls, 1);
 
