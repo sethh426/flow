@@ -1,4 +1,4 @@
-# Current State — 2026-11-28
+# Current State — 2026-11-29
 
 ## Veo provider-start idempotency guard — 2026-11-28 (review candidate)
 
@@ -6,23 +6,30 @@ The Firebase production worker previously reserved the per-user video quota,
 called Vertex AI `predictLongRunning`, and only then persisted the provider
 operation name. If the provider accepted a paid request but the worker lost
 the response before saving that name, a Cloud Tasks retry could submit a second
-billable generation. The candidate guard records a dispatch lease before
-the request that exceeds the worker's 30-minute maximum execution window by a
-60-second margin. This prevents an at-least-once duplicate delivery from treating
-a still-running provider-start call as stale. It resumes only when an operation
-name is persisted, backs off while a dispatch lease is active, and marks an
-expired/ambiguous start as a non-retryable `video_start_outcome_unknown` instead
-of issuing another paid request. Exhausted retries preserve that distinction.
+billable generation. The guard records a dispatch lease before the provider
+request; the lease exceeds the worker's 30-minute maximum execution window by
+a 60-second margin. It resumes only when an operation name is persisted, backs
+off while a dispatch lease is active, and marks an expired/ambiguous start as
+a non-retryable `video_start_outcome_unknown` instead of issuing another paid
+request. Exhausted retries preserve that distinction.
 
-Focused tests cover new dispatch, active lease, Firestore Timestamp-style
+The worker now obtains the Google workload-identity token before the
+quota-admission/dispatch-lease transaction. A transient metadata 503 therefore
+fails before consuming the user's video quota or creating an ambiguous dispatch
+state. The integration test simulates a 503 followed by recovery and verifies
+no quota or lease after the first attempt, then exactly one provider start and
+one quota increment on retry.
+
+Focused tests also cover new dispatch, active lease, Firestore Timestamp-style
 leases, expired/missing operation identity, resume from a saved operation,
-worker-level fail-closed recovery, and retry exhaustion. The Recovery integrity
-workflow passed on the source/test commit `4aeef91` on November 28: TypeScript
-build, 23/23 Studio backend tests, 5/5 OVH tests, 32/32 floating Studio browser
-tests, and DeepScan all passed. This is source-only on an isolated branch: no
-provider request, live authenticated job, Firebase deployment, or production
-capability has been verified. The OVH sidecar's `productionJobs` status remains
-a separate deployment boundary.
+worker-level fail-closed recovery, and retry exhaustion. Recovery integrity
+run [#210](https://github.com/sethh426/flow/actions/runs/46298299257) passed on
+November 29: 23/23 Studio backend tests, 5/5 OVH tests, 32/32 floating Studio
+Playwright tests, the selected backend/client builds, server-video output
+verification, real video export, and DeepScan. This remains source-only on an
+isolated branch: no live Vertex request, signed-in production job, Firebase
+deployment, or production capability has been verified. The OVH sidecar's
+`productionJobs` status remains a separate deployment boundary.
 
 # Historical current state — 2026-10-26
 
