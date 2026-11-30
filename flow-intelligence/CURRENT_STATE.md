@@ -551,3 +551,18 @@ Opening a different draft or starting a new creation clears in-memory image and 
 ### Direct video action release check — 2026-10-26
 
 PR #24 merged after Recovery integrity run 179 passed, including the new saved-draft media isolation test and existing real video export checks. The OVH client build passed, Firebase Hosting deployed 224 files, and the live JavaScript asset includes the `Approve & make video` action. `uniflow.live`, Studio status, and IntoTheBattle returned HTTP 200; unsigned render returned HTTP 401. This verifies deployment and browser tests but not a fresh signed-in click-through on the public site.
+
+## Credential-free isolated worker proof — 2026-11-29 (verified read-only task)
+
+Recovery integrity run [#209](https://github.com/sethh426/flow/actions/runs/46296952605) passed on the isolated-worker branch. One deterministic read-only task ran on an ephemeral GitHub-hosted runner in a container launched by its resolved immutable image digest and produced the `isolated-worker-proof` artifact (ID `15324656299`; SHA-256 `f4364bb03c6658d00152775a2ee45d0c939993da0641c34ba424f7a83a9cf267`). The receipt records the source SHA-256, loopback-only networking, no credential-like environment names, an absent host-only canary, two read-only file mounts, and the resolved worker image digest. The workflow invokes Docker with a read-only root filesystem, all capabilities dropped, no-new-privileges, bounded CPU/memory/processes, and one writable output bind mount at `/tmp`.
+
+This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task that emits a patch artifact to an isolated output mount, followed by host-side patch review and tests.
+
+
+## Isolated patch-artifact task — 2026-11-30 (verified)
+
+Recovery integrity run [#214](https://github.com/sethh426/flow/actions/runs/46489483276) completed successfully. The workflow ran one bounded deterministic coding task inside the digest-resolved credential-free container. The task emitted one allowlisted unified patch and a content-addressed receipt to the only writable mount. The separate host verifier checked the exact target and hashes, applied the patch to a temporary copy, ran a syntax check and verified the resulting behavior.
+
+Artifact ID 15410414312 contains candidate.patch and patch-receipt.json (1,075 bytes; archive digest SHA-256 f50618d97bd84f60920f7df8c2674143d93dddf8a407bf0fbbaa82556f0a2491). The patch SHA-256 is 4f733a0318ee0b059e47ddc5807da2dff2df91bff560acab869a1f0fda25cdec. The receipt records loopback-only networking, no credential-like environment names, an absent host canary, two read-only input mounts, /tmp as the only writable mount, a read-only root filesystem, all capabilities dropped, no-new-privileges, a digest-pinned Node image and non-root UID 1001. The repository checkout was not modified.
+
+The task is deterministic fixture editing, not OpenHands or model-generated code. It does not create a persistent queue, use a worker identity, access Firebase/OVH or prove production execution. Haimaker was not called because no model cost budget is verified. The engineering workstation remains offline; the uncommitted OpenHands controller remains untouched.
