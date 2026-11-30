@@ -20,7 +20,13 @@ const {
   productionJobCompleteSchema,
   handleProductionJobRequest,
 } = require("../dist/production-jobs");
-const { prepareProductionJob, markProductionJobRetriesExhausted } = require("../dist/production-worker");
+const {
+  prepareProductionJob,
+  markProductionJobRetriesExhausted,
+  decideVideoAttempt,
+  PRODUCTION_WORKER_TIMEOUT_SECONDS,
+  VIDEO_START_LEASE_MS,
+} = require("../dist/production-worker");
 
 const brief = {
   prompt: "A coffee mug launch",
@@ -760,7 +766,17 @@ test("generated narration is served only through the authenticated job path", as
 
 test("exhausted task retries move a running production job to an honest terminal failure", async () => {
   const jobId = "77777777-7777-4777-8777-777777777777";
-  const store = new Map([[jobId, { status: "running", stage: "generating_narration", progress: 10 }]]);
+  const ambiguousJobId = "88888888-8888-4888-8888-888888888888";
+  const store = new Map([
+    [jobId, { status: "running", stage: "generating_narration", progress: 10 }],
+    [ambiguousJobId, {
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+    }],
+  ]);
   const stubs = [];
   try {
     stubs.push(mock.method(getFirestore(), "collection", () => ({
@@ -784,11 +800,17 @@ test("exhausted task retries move a running production job to an honest terminal
     })));
 
     await markProductionJobRetriesExhausted({ userId: "verified-owner", jobId });
+    await markProductionJobRetriesExhausted({ userId: "verified-owner", jobId: ambiguousJobId });
     const failed = store.get(jobId);
     assert.equal(failed.status, "failed");
     assert.equal(failed.stage, "failed");
     assert.equal(failed.failure.code, "worker_retries_exhausted");
     assert.equal(failed.failure.retryable, true);
+    const ambiguous = store.get(ambiguousJobId);
+    assert.equal(ambiguous.status, "failed");
+    assert.equal(ambiguous.failure.code, "video_start_outcome_unknown");
+    assert.equal(ambiguous.failure.retryable, false);
+    assert.equal(ambiguous.videoStartState, "unknown");
   } finally {
     for (const stub of stubs.reverse()) stub.mock.restore();
   }
@@ -998,7 +1020,54 @@ test("generated scene visuals are served only through the authenticated job path
 });
 
 
-test("production worker starts Veo once, polls the persisted operation, and records private footage", async () => {
+test("Veo attempt decisions never resubmit an ambiguous paid provider start", () => {
+  const now = Date.now();
+  assert.equal(PRODUCTION_WORKER_TIMEOUT_SECONDS, 1800);
+  assert.equal(VIDEO_START_LEASE_MS, (PRODUCTION_WORKER_TIMEOUT_SECONDS + 60) * 1000);
+  assert.ok(VIDEO_START_LEASE_MS > PRODUCTION_WORKER_TIMEOUT_SECONDS * 1000);
+  const operationName =
+    "projects/flow-test-project/locations/us-central1/publishers/google/models/veo-3.1-fast-generate-001/operations/op-1";
+  assert.deepEqual(decideVideoAttempt({}, now), { kind: "charge" });
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now + 60_000),
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: { toMillis: () => now + 60_000 },
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now + VIDEO_START_LEASE_MS),
+    }, now),
+    { kind: "in_progress" },
+  );
+  assert.deepEqual(
+    decideVideoAttempt({
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(now - 1),
+    }, now),
+    { kind: "unknown" },
+  );
+  assert.deepEqual(decideVideoAttempt({ videoAttemptCharged: true }, now), { kind: "unknown" });
+  assert.deepEqual(
+    decideVideoAttempt({ videoAttemptCharged: true, videoOperationName: operationName }, now),
+    { kind: "resume", operationName },
+  );
+});
+
+test("Veo auth failure retries before quota reservation, then starts once and records private footage", async () => {
   const jobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const savedEnv = {
     project: process.env.GOOGLE_CLOUD_PROJECT,
@@ -1033,6 +1102,7 @@ test("production worker starts Veo once, polls the persisted operation, and reco
     },
   }]]);
   const quota = new Map();
+  let tokenCalls = 0;
   let startCalls = 0;
   let pollCalls = 0;
   const mp4 = Buffer.from("fake-veo-mp4");
@@ -1109,6 +1179,13 @@ test("production worker starts Veo once, polls the persisted operation, and reco
       const target = String(url);
       if (target.startsWith("http://metadata.google.internal/")) {
         assert.equal(options.headers["Metadata-Flavor"], "Google");
+        tokenCalls++;
+        if (tokenCalls === 1) {
+          return new Response(JSON.stringify({ error: "temporarily unavailable" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         return new Response(JSON.stringify({ access_token: "adc-token" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -1145,6 +1222,15 @@ test("production worker starts Veo once, polls the persisted operation, and reco
       throw new Error(`Unexpected fetch ${target}`);
     }));
 
+    await assert.rejects(
+      prepareProductionJob({ userId: "verified-owner", jobId }),
+      /vertex-auth-unavailable/,
+    );
+    assert.equal(store.get(jobId).videoAttemptCharged, undefined);
+    assert.equal(store.get(jobId).videoStartLeaseUntil, undefined);
+    assert.equal(quota.size, 0);
+    assert.equal(startCalls, 0);
+
     await prepareProductionJob({ userId: "verified-owner", jobId });
     const result = store.get(jobId);
     assert.equal(result.stage, "ready_for_render");
@@ -1155,6 +1241,7 @@ test("production worker starts Veo once, polls the persisted operation, and reco
     assert.equal(result.footage.resolution, "720p");
     assert.equal(result.videoOperationName.endsWith("/operations/op-1"), true);
     assert.equal(quota.values().next().value.seconds, 4);
+    assert.equal(tokenCalls, 2);
     assert.equal(startCalls, 1);
     assert.equal(pollCalls, 1);
 
@@ -1208,23 +1295,38 @@ test("Veo retry resumes a stored operation without starting another paid generat
 
   const operationName =
     "projects/flow-test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-001/operations/existing-op";
-  const store = new Map([[jobId, {
-    userId: "verified-owner",
-    projectId: "project-video-retry",
-    status: "running",
-    stage: "generating_video",
-    progress: 10,
-    videoAttemptCharged: true,
-    videoOperationName: operationName,
-    projectSnapshot: {
-      ...productionProject,
-      production: {
-        generateNarration: false,
-        generateVisuals: false,
-        generateFootage: true,
-      },
+  const ambiguousJobId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const projectSnapshot = {
+    ...productionProject,
+    production: {
+      generateNarration: false,
+      generateVisuals: false,
+      generateFootage: true,
     },
-  }]]);
+  };
+  const store = new Map([
+    [jobId, {
+      userId: "verified-owner",
+      projectId: "project-video-retry",
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoOperationName: operationName,
+      projectSnapshot,
+    }],
+    [ambiguousJobId, {
+      userId: "verified-owner",
+      projectId: "project-video-ambiguous",
+      status: "running",
+      stage: "generating_video",
+      progress: 10,
+      videoAttemptCharged: true,
+      videoStartState: "dispatching",
+      videoStartLeaseUntil: new Date(Date.now() - 1),
+      projectSnapshot,
+    }],
+  ]);
   const mp4 = Buffer.from("retried-veo-mp4");
   const videoObject = {
     name: `studio-users/verified-owner/jobs/${jobId}/veo/result.mp4`,
@@ -1290,6 +1392,13 @@ test("Veo retry resumes a stored operation without starting another paid generat
     assert.equal(startCalls, 0);
     assert.equal(store.get(jobId).stage, "ready_for_render");
     assert.equal(store.get(jobId).footage.operationName, operationName);
+
+    await prepareProductionJob({ userId: "verified-owner", jobId: ambiguousJobId });
+    const ambiguous = store.get(ambiguousJobId);
+    assert.equal(ambiguous.status, "failed");
+    assert.equal(ambiguous.failure.code, "video_start_outcome_unknown");
+    assert.equal(ambiguous.failure.retryable, false);
+    assert.equal(startCalls, 0);
   } finally {
     for (const stub of stubs.reverse()) stub.mock.restore();
     for (const [key, value] of Object.entries({

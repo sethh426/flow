@@ -8,6 +8,9 @@ import { z } from "zod";
 
 const studioKey = defineSecret("FLOW_STUDIO_OPENAI_KEY");
 
+export const PRODUCTION_WORKER_TIMEOUT_SECONDS = 1800;
+export const VIDEO_START_LEASE_MS = (PRODUCTION_WORKER_TIMEOUT_SECONDS + 60) * 1000;
+
 const taskSchema = z.object({
   userId: z.string().min(1).max(128),
   jobId: z.string().uuid(),
@@ -21,6 +24,47 @@ function jobRef(userId: string, jobId: string) {
     .doc(jobId);
 }
 
+type VideoAttemptDecision =
+  | { kind: "charge" }
+  | { kind: "resume"; operationName: string }
+  | { kind: "in_progress" }
+  | { kind: "unknown" };
+
+function timestampMillis(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "object" && value !== null && "toMillis" in value) {
+    const toMillis = (value as { toMillis?: unknown }).toMillis;
+    if (typeof toMillis === "function") {
+      const result = toMillis.call(value);
+      return typeof result === "number" && Number.isFinite(result) ? result : 0;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Decide whether a paid provider start can be submitted, resumed, or must be
+ * reconciled. Once a start may have reached the provider, missing operation
+ * identity is never permission to submit another billable request.
+ */
+export function decideVideoAttempt(
+  current: Record<string, unknown>,
+  now = Date.now(),
+): VideoAttemptDecision {
+  const operationName =
+    typeof current.videoOperationName === "string"
+      ? current.videoOperationName.trim()
+      : "";
+  if (operationName) return { kind: "resume", operationName };
+  if (current.videoAttemptCharged !== true) return { kind: "charge" };
+
+  const leaseUntil = timestampMillis(current.videoStartLeaseUntil);
+  if (current.videoStartState === "dispatching" && leaseUntil > now)
+    return { kind: "in_progress" };
+  return { kind: "unknown" };
+}
+
 export async function markProductionJobRetriesExhausted(payload: unknown): Promise<void> {
   const parsed = taskSchema.safeParse(payload);
   if (!parsed.success) return;
@@ -31,10 +75,16 @@ export async function markProductionJobRetriesExhausted(payload: unknown): Promi
     if (!snapshot.exists) return;
     const current = snapshot.data() || {};
     if (["completed", "failed", "canceled"].includes(String(current.status))) return;
+    const videoStartAmbiguous =
+      current.videoAttemptCharged === true &&
+      (typeof current.videoOperationName !== "string" || !current.videoOperationName.trim());
     transaction.set(ref, {
       status: "failed",
       stage: "failed",
-      failure: { code: "worker_retries_exhausted", retryable: true },
+      failure: videoStartAmbiguous
+        ? { code: "video_start_outcome_unknown", retryable: false }
+        : { code: "worker_retries_exhausted", retryable: true },
+      ...(videoStartAmbiguous ? { videoStartState: "unknown" } : {}),
       updatedAt: new Date(),
     }, { merge: true });
   });
@@ -169,25 +219,45 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
 
     const outputPrefix = `studio-users/${task.userId}/jobs/${task.jobId}/veo/`;
     const outputStorageUri = `gs://${bucketName}/${outputPrefix}`;
+    const tokenResponse = await fetch(
+      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+      { headers: { "Metadata-Flavor": "Google" } },
+    );
+    if (!tokenResponse.ok) throw new Error("vertex-auth-unavailable");
+    const tokenJson = z.object({ access_token: z.string().min(1) }).parse(
+      await tokenResponse.json(),
+    );
+    const endpoint =
+      `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}`;
+
     const admitted = await db.runTransaction(async (transaction) => {
       const latest = await transaction.get(ref);
       if (!latest.exists) return { kind: "missing" as const };
       const current = latest.data() || {};
       if (["completed", "failed", "canceled"].includes(String(current.status)))
         return { kind: "terminal" as const };
-      if (current.videoAttemptCharged) {
+      const decision = decideVideoAttempt(current);
+      if (decision.kind === "resume") {
         transaction.set(ref, {
           stage: "generating_video",
+          videoStartState: "accepted",
+          videoStartLeaseUntil: null,
           progress: Math.max(Number(current.progress || 0), 10),
           updatedAt: new Date(),
         }, { merge: true });
-        return {
-          kind: "ok" as const,
-          operationName:
-            typeof current.videoOperationName === "string"
-              ? current.videoOperationName
-              : null,
-        };
+        return { kind: "ok" as const, operationName: decision.operationName };
+      }
+      if (decision.kind === "in_progress")
+        return { kind: "in_progress" as const };
+      if (decision.kind === "unknown") {
+        transaction.set(ref, {
+          status: "failed",
+          stage: "failed",
+          failure: { code: "video_start_outcome_unknown", retryable: false },
+          videoStartState: "unknown",
+          updatedAt: new Date(),
+        }, { merge: true });
+        return { kind: "unknown" as const };
       }
       const quota = db
         .collection("studio_video_usage")
@@ -210,24 +280,17 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
       }, { merge: true });
       transaction.set(ref, {
         videoAttemptCharged: true,
+        videoStartState: "dispatching",
+        videoStartLeaseUntil: new Date(Date.now() + VIDEO_START_LEASE_MS),
         stage: "generating_video",
         progress: Math.max(Number(current.progress || 0), 10),
         updatedAt: new Date(),
       }, { merge: true });
       return { kind: "ok" as const, operationName: null };
     });
+    if (admitted.kind === "in_progress")
+      throw new Error("video-start-in-progress");
     if (admitted.kind !== "ok") return;
-
-    const tokenResponse = await fetch(
-      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
-      { headers: { "Metadata-Flavor": "Google" } },
-    );
-    if (!tokenResponse.ok) throw new Error("vertex-auth-unavailable");
-    const tokenJson = z.object({ access_token: z.string().min(1) }).parse(
-      await tokenResponse.json(),
-    );
-    const endpoint =
-      `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}`;
 
     let operationName = admitted.operationName;
     if (!operationName) {
@@ -264,6 +327,8 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
       operationName = startJson.name;
       await ref.set({
         videoOperationName: operationName,
+        videoStartState: "accepted",
+        videoStartLeaseUntil: null,
         updatedAt: new Date(),
       }, { merge: true });
     }
@@ -592,7 +657,7 @@ export const productionWorker = onTaskDispatched(
     rateLimits: {
       maxConcurrentDispatches: 2,
     },
-    timeoutSeconds: 1800,
+    timeoutSeconds: PRODUCTION_WORKER_TIMEOUT_SECONDS,
     memory: "512MiB",
     secrets: [studioKey],
   },
