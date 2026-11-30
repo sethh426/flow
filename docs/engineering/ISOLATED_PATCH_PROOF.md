@@ -1,6 +1,6 @@
 # Isolated patch-artifact proof
 
-Status: candidate; Recovery integrity verification pending (November 30, 2026).
+Status: verified — Recovery integrity run #214 passed (November 30, 2026).
 
 ## Purpose
 
@@ -36,6 +36,11 @@ source and patch hashes, requires the exact one-file patch, verifies the
 sandbox receipt, applies the patch to a temporary copy, runs node --check,
 and imports the result to verify the expected behavior. The repository checkout
 is not modified by the proof task.
+
+
+## Verified execution — November 30, 2026
+
+Recovery integrity run [#214](https://github.com/sethh426/flow/actions/runs/46489483276) completed successfully. The worker task and host-side verifier both passed. Artifact ID 15410414312 contains the unified patch and receipt. The patch SHA-256 is 4f733a0318ee0b059e47ddc5807da2dff2df91bff560acab869a1f0fda25cdec; the artifact archive SHA-256 is f50618d97bd84f60920f7df8c2674143d93dddf8a407bf0fbbaa82556f0a2491. The artifact was downloaded and independently rechecked: exact allowlisted target, host apply check, syntax check and behavior check all passed.
 
 ## What success proves
 

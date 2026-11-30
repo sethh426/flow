@@ -45,4 +45,4 @@ No production credentials or customer data are used.
 
 ## Next gate
 
-The read-only substrate proof passed. This PR adds a deterministic patch-artifact task described in ISOLATED_PATCH_PROOF.md; it is not OpenHands or model-generated. A model-backed coding task remains blocked on a verified cost budget and a separate worker identity with no production deploy permissions. The uncommitted OpenHands controller remains disconnected while its engineering workstation is offline.
+The deterministic patch-artifact task passed in Recovery integrity run #214; see ISOLATED_PATCH_PROOF.md and artifact 15410414312. The patch was applied and tested only in temporary scratch. This proves a deterministic fixture edit, not OpenHands, model-backed code generation or a persistent queue. A model-backed coding task remains blocked on a verified cost budget and a separate worker identity with no production deploy permissions. The uncommitted OpenHands controller remains disconnected while its engineering workstation is offline.

@@ -527,21 +527,10 @@ Recovery integrity run [#209](https://github.com/sethh426/flow/actions/runs/4629
 This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task that emits a patch artifact to an isolated output mount, followed by host-side patch review and tests.
 
 
-## Isolated patch-artifact task — 2026-11-30 (candidate)
+## Isolated patch-artifact task — 2026-11-30 (verified)
 
-PR #32 extends the verified read-only worker substrate with one bounded,
-deterministic coding task against a harmless public fixture. The container is
-digest-resolved, network-disabled, non-root, read-only except for its isolated
-output mount, and receives no GitHub token, production secret, model key,
-home directory or Docker socket. It emits one allowlisted unified patch and a
-content-addressed receipt; a separate host verifier checks the exact target
-and hashes, applies the patch to a temporary copy, runs a syntax check and
-verifies the resulting behavior.
+Recovery integrity run [#214](https://github.com/sethh426/flow/actions/runs/46489483276) completed successfully. The workflow ran one bounded deterministic coding task inside the digest-resolved credential-free container. The task emitted one allowlisted unified patch and a content-addressed receipt to the only writable mount. The separate host verifier checked the exact target and hashes, applied the patch to a temporary copy, ran a syntax check and verified the resulting behavior.
 
-Local checks on November 30: nine task/verifier tests passed, and a locally
-generated fixture patch passed host apply, syntax and behavior verification.
-The GitHub-hosted container execution and full Recovery integrity run remain
-pending. This is not OpenHands or model-generated code, does not alter the
-repository checkout, and does not establish a persistent worker queue or
-production execution. The uncommitted OpenHands controller remains untouched
-because its engineering workstation is offline.
+Artifact ID 15410414312 contains candidate.patch and patch-receipt.json (1,075 bytes; archive digest SHA-256 f50618d97bd84f60920f7df8c2674143d93dddf8a407bf0fbbaa82556f0a2491). The patch SHA-256 is 4f733a0318ee0b059e47ddc5807da2dff2df91bff560acab869a1f0fda25cdec. The receipt records loopback-only networking, no credential-like environment names, an absent host canary, two read-only input mounts, /tmp as the only writable mount, a read-only root filesystem, all capabilities dropped, no-new-privileges, a digest-pinned Node image and non-root UID 1001. The repository checkout was not modified.
+
+The task is deterministic fixture editing, not OpenHands or model-generated code. It does not create a persistent queue, use a worker identity, access Firebase/OVH or prove production execution. Haimaker was not called because no model cost budget is verified. The engineering workstation remains offline; the uncommitted OpenHands controller remains untouched.
