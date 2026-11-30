@@ -525,3 +525,23 @@ PR #24 merged after Recovery integrity run 179 passed, including the new saved-d
 Recovery integrity run [#209](https://github.com/sethh426/flow/actions/runs/46296952605) passed on the isolated-worker branch. One deterministic read-only task ran on an ephemeral GitHub-hosted runner in a container launched by its resolved immutable image digest and produced the `isolated-worker-proof` artifact (ID `15324656299`; SHA-256 `f4364bb03c6658d00152775a2ee45d0c939993da0641c34ba424f7a83a9cf267`). The receipt records the source SHA-256, loopback-only networking, no credential-like environment names, an absent host-only canary, two read-only file mounts, and the resolved worker image digest. The workflow invokes Docker with a read-only root filesystem, all capabilities dropped, no-new-privileges, bounded CPU/memory/processes, and one writable output bind mount at `/tmp`.
 
 This is a verified worker substrate, not an autonomous coding-agent run: it does not launch OpenHands, call a model, edit source, create a persistent queue, or access Firebase/OVH. The engineering desktop remains offline, so the uncommitted OpenHands controller remains uninspected and untouched. The next gate is one disposable coding task that emits a patch artifact to an isolated output mount, followed by host-side patch review and tests.
+
+
+## Isolated patch-artifact task — 2026-11-30 (candidate)
+
+PR #32 extends the verified read-only worker substrate with one bounded,
+deterministic coding task against a harmless public fixture. The container is
+digest-resolved, network-disabled, non-root, read-only except for its isolated
+output mount, and receives no GitHub token, production secret, model key,
+home directory or Docker socket. It emits one allowlisted unified patch and a
+content-addressed receipt; a separate host verifier checks the exact target
+and hashes, applies the patch to a temporary copy, runs a syntax check and
+verifies the resulting behavior.
+
+Local checks on November 30: nine task/verifier tests passed, and a locally
+generated fixture patch passed host apply, syntax and behavior verification.
+The GitHub-hosted container execution and full Recovery integrity run remain
+pending. This is not OpenHands or model-generated code, does not alter the
+repository checkout, and does not establish a persistent worker queue or
+production execution. The uncommitted OpenHands controller remains untouched
+because its engineering workstation is offline.

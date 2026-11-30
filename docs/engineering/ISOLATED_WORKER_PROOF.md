@@ -45,8 +45,4 @@ No production credentials or customer data are used.
 
 ## Next gate
 
-After this read-only proof passes, provision a separate worker identity with no
-production deploy permissions and run one disposable coding task that writes a
-patch artifact only to an isolated output mount. Review the patch and run tests
-on the host before introducing any model key or granting repository write access. Do not connect the uncommitted OpenHands
-controller or make a model call without a verified cost budget.
+The read-only substrate proof passed. This PR adds a deterministic patch-artifact task described in ISOLATED_PATCH_PROOF.md; it is not OpenHands or model-generated. A model-backed coding task remains blocked on a verified cost budget and a separate worker identity with no production deploy permissions. The uncommitted OpenHands controller remains disconnected while its engineering workstation is offline.

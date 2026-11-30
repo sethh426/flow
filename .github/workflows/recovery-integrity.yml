@@ -49,8 +49,8 @@ jobs:
           node scripts/agents/open-source-preflight.mjs --require-baseline
           node --test scripts/agents/prepare-isolated-trial.test.mjs
 
-      - name: Test isolated worker receipt policy
-        run: node --test scripts/agents/isolated-read-task.test.mjs
+      - name: Test isolated worker receipt and patch policies
+        run: node --test scripts/agents/isolated-read-task.test.mjs scripts/agents/isolated-patch-task.test.mjs scripts/agents/verify-isolated-patch.test.mjs
 
       - name: Prepare isolated worker output mount
         run: |
@@ -104,6 +104,50 @@ jobs:
         with:
           name: isolated-worker-proof
           path: ${{ runner.temp }}/flow-worker-output/receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Prepare isolated worker patch output mount
+        run: |
+          mkdir -p "$RUNNER_TEMP/flow-worker-patch-output"
+          chmod 700 "$RUNNER_TEMP/flow-worker-patch-output"
+
+      - name: Execute one bounded coding task in a credential-free container
+        shell: bash
+        env:
+          FLOW_WORKER_HOST_CANARY: "host-only-sentinel-not-a-secret"
+        run: |
+          set -euo pipefail
+          docker pull node:22-alpine
+          image_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-alpine)"
+          [[ "$image_ref" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --pids-limit 64 \
+            --memory 256m \
+            --cpus 1 \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/agents/isolated-patch-task.mjs,dst=/usr/src/app/isolated-patch-task.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/agents/fixtures/isolated-worker-sample.mjs,dst=/usr/src/app/isolated-worker-sample.mjs,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/flow-worker-patch-output,dst=/tmp" \
+            --env "WORKER_IMAGE_REF=$image_ref" \
+            "$image_ref" node /usr/src/app/isolated-patch-task.mjs
+
+      - name: Verify isolated patch artifact on host
+        run: node scripts/agents/verify-isolated-patch.mjs "$RUNNER_TEMP/flow-worker-patch-output" "$GITHUB_WORKSPACE"
+
+      - name: Upload isolated worker patch artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-worker-patch-proof
+          path: |
+            ${{ runner.temp }}/flow-worker-patch-output/candidate.patch
+            ${{ runner.temp }}/flow-worker-patch-output/patch-receipt.json
           if-no-files-found: ignore
           retention-days: 7
 
