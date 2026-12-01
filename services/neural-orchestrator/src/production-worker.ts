@@ -65,6 +65,21 @@ export function decideVideoAttempt(
   return { kind: "unknown" };
 }
 
+export type PaidArtifactAttemptDecision = "start" | "reuse" | "unknown";
+
+/**
+ * A charged synchronous provider request with no persisted artifact has an
+ * ambiguous outcome. Reuse an artifact that is already durable; never issue
+ * another paid request just because the prior response or upload was lost.
+ */
+export function decidePaidArtifactAttempt(
+  attemptCharged: unknown,
+  artifactExists: boolean,
+): PaidArtifactAttemptDecision {
+  if (artifactExists) return "reuse";
+  return attemptCharged === true ? "unknown" : "start";
+}
+
 export async function markProductionJobRetriesExhausted(payload: unknown): Promise<void> {
   const parsed = taskSchema.safeParse(payload);
   if (!parsed.success) return;
@@ -398,18 +413,36 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
       return;
     }
 
+    const bucket = getStorage().bucket(bucketName);
+    const visualFiles = creative.scenes.map((_, sceneIndex) =>
+      bucket.file(`studio-users/${task.userId}/jobs/${task.jobId}/scene-${String(sceneIndex).padStart(2, "0")}.webp`),
+    );
+    const existingVisuals = await Promise.all(
+      visualFiles.map(async (file) => (await file.exists())[0]),
+    );
+    const allVisualsExist = existingVisuals.every(Boolean);
     const admitted = await db.runTransaction(async (transaction) => {
       const latest = await transaction.get(ref);
       if (!latest.exists) return "missing";
       const current = latest.data() || {};
       if (["completed", "failed", "canceled"].includes(String(current.status))) return "terminal";
-      if (current.visualAttemptCharged) {
+      const decision = decidePaidArtifactAttempt(current.visualAttemptCharged, allVisualsExist);
+      if (decision === "unknown") {
+        transaction.set(ref, {
+          status: "failed",
+          stage: "failed",
+          failure: { code: "visual_start_outcome_unknown", retryable: false },
+          updatedAt: new Date(),
+        }, { merge: true });
+        return "unknown";
+      }
+      if (decision === "reuse") {
         transaction.set(ref, {
           stage: "generating_visuals",
           progress: Math.max(Number(current.progress || 0), 10),
           updatedAt: new Date(),
         }, { merge: true });
-        return "ok";
+        return "reuse";
       }
       const quota = db
         .collection("studio_image_usage")
@@ -437,16 +470,15 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
         progress: Math.max(Number(current.progress || 0), 10),
         updatedAt: new Date(),
       }, { merge: true });
-      return "ok";
+      return "start";
     });
-    if (admitted !== "ok") return;
+    if (admitted !== "start" && admitted !== "reuse") return;
 
     const openai = new OpenAI({
       apiKey: studioKey.value(),
       timeout: 150_000,
       maxRetries: 0,
     });
-    const bucket = getStorage().bucket(bucketName);
     const generated: Array<Record<string, unknown>> = new Array(creative.scenes.length);
     let nextScene = 0;
     let stopped = false;
@@ -464,6 +496,16 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
         const objectName = `studio-users/${task.userId}/jobs/${task.jobId}/scene-${String(sceneIndex).padStart(2, "0")}.webp`;
         const file = bucket.file(objectName);
         const [alreadyExists] = await file.exists();
+        if (!alreadyExists && admitted !== "start") {
+          stopped = true;
+          await ref.set({
+            status: "failed",
+            stage: "failed",
+            failure: { code: "visual_artifact_missing_after_reuse", retryable: false },
+            updatedAt: new Date(),
+          }, { merge: true });
+          return;
+        }
         if (!alreadyExists) {
           const prompt = [
             "Create a cinematic portrait background image for a short-form vertical video.",
@@ -550,42 +592,59 @@ export async function prepareProductionJob(payload: unknown): Promise<void> {
     const objectName = `studio-users/${task.userId}/jobs/${task.jobId}/narration.mp3`;
     const file = getStorage().bucket(bucketName).file(objectName);
     const [alreadyExists] = await file.exists();
-    if (!alreadyExists) {
-      const admitted = await db.runTransaction(async (transaction) => {
-        const latest = await transaction.get(ref);
-        if (!latest.exists) return "missing";
-        const current = latest.data() || {};
-        if (["completed", "failed", "canceled"].includes(String(current.status))) return "terminal";
-        if (current.narrationAttemptCharged) return "ok";
-        const quota = db
-          .collection("studio_tts_usage")
-          .doc(`${task.userId}_${new Date().toISOString().slice(0, 10)}`);
-        const usage = await transaction.get(quota);
-        const count = Number(usage.get("count") || 0);
-        if (count >= 10) {
-          transaction.set(ref, {
-            status: "failed",
-            stage: "failed",
-            failure: { code: "narration_daily_limit", retryable: false },
-            updatedAt: new Date(),
-          }, { merge: true });
-          return "limit";
-        }
-        transaction.set(quota, {
-          userId: task.userId,
-          count: count + 1,
+    const admitted = await db.runTransaction(async (transaction) => {
+      const latest = await transaction.get(ref);
+      if (!latest.exists) return "missing";
+      const current = latest.data() || {};
+      if (["completed", "failed", "canceled"].includes(String(current.status))) return "terminal";
+      const decision = decidePaidArtifactAttempt(current.narrationAttemptCharged, alreadyExists);
+      if (decision === "unknown") {
+        transaction.set(ref, {
+          status: "failed",
+          stage: "failed",
+          failure: { code: "narration_start_outcome_unknown", retryable: false },
           updatedAt: new Date(),
         }, { merge: true });
+        return "unknown";
+      }
+      if (decision === "reuse") {
         transaction.set(ref, {
-          narrationAttemptCharged: true,
           stage: "generating_narration",
           progress: Math.max(Number(current.progress || 0), 10),
           updatedAt: new Date(),
         }, { merge: true });
-        return "ok";
-      });
-      if (admitted !== "ok") return;
+        return "reuse";
+      }
+      const quota = db
+        .collection("studio_tts_usage")
+        .doc(`${task.userId}_${new Date().toISOString().slice(0, 10)}`);
+      const usage = await transaction.get(quota);
+      const count = Number(usage.get("count") || 0);
+      if (count >= 10) {
+        transaction.set(ref, {
+          status: "failed",
+          stage: "failed",
+          failure: { code: "narration_daily_limit", retryable: false },
+          updatedAt: new Date(),
+        }, { merge: true });
+        return "limit";
+      }
+      transaction.set(quota, {
+        userId: task.userId,
+        count: count + 1,
+        updatedAt: new Date(),
+      }, { merge: true });
+      transaction.set(ref, {
+        narrationAttemptCharged: true,
+        stage: "generating_narration",
+        progress: Math.max(Number(current.progress || 0), 10),
+        updatedAt: new Date(),
+      }, { merge: true });
+      return "start";
+    });
+    if (admitted !== "start" && admitted !== "reuse") return;
 
+    if (admitted === "start") {
       const openai = new OpenAI({
         apiKey: studioKey.value(),
         timeout: 120_000,
