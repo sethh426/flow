@@ -24,6 +24,7 @@ const {
   prepareProductionJob,
   markProductionJobRetriesExhausted,
   decideVideoAttempt,
+  decidePaidArtifactAttempt,
   PRODUCTION_WORKER_TIMEOUT_SECONDS,
   VIDEO_START_LEASE_MS,
 } = require("../dist/production-worker");
@@ -715,6 +716,124 @@ test("production worker generates AI narration once, stores it privately, and re
   }
 });
 
+test("production worker does not reissue TTS after an ambiguous paid request", async () => {
+  const jobId = "56565656-5656-4565-8565-565656565656";
+  const savedEnv = {
+    key: process.env.FLOW_STUDIO_OPENAI_KEY,
+    model: process.env.FLOW_STUDIO_TTS_MODEL,
+    voice: process.env.FLOW_STUDIO_TTS_VOICE,
+    bucket: process.env.FLOW_STUDIO_MEDIA_BUCKET,
+  };
+  process.env.FLOW_STUDIO_OPENAI_KEY = "unit-test-placeholder";
+  process.env.FLOW_STUDIO_TTS_MODEL = "test-tts-model";
+  process.env.FLOW_STUDIO_TTS_VOICE = "test-voice";
+  process.env.FLOW_STUDIO_MEDIA_BUCKET = "private-test-bucket";
+
+  const store = new Map([[jobId, {
+    userId: "verified-owner",
+    projectId: "project-tts-ambiguous",
+    status: "running",
+    stage: "queued",
+    progress: 2,
+    projectSnapshot: {
+      ...productionProject,
+      production: { generateNarration: true, generateVisuals: false, generateFootage: false },
+    },
+  }]]);
+  const quota = new Map();
+  let media = null;
+  let providerCalls = 0;
+  const file = {
+    async exists() { return [Boolean(media)]; },
+    async save(bytes) { media = Buffer.from(bytes); },
+    async getMetadata() { return [{ size: String(media?.length || 0) }]; },
+  };
+  const stubs = [];
+  try {
+    stubs.push(mock.method(getFirestore(), "collection", (name) => {
+      if (name === "studio_users") return {
+        doc(userId) {
+          assert.equal(userId, "verified-owner");
+          return {
+            collection(child) {
+              assert.equal(child, "production_jobs");
+              return { doc(id) {
+                return {
+                  id,
+                  kind: "job",
+                  async set(value, options) {
+                    const current = store.get(id) || {};
+                    store.set(id, options?.merge ? { ...current, ...value } : value);
+                  },
+                };
+              } };
+            },
+          };
+        },
+      };
+      if (name === "studio_tts_usage") return {
+        doc(id) { return { id, kind: "quota" }; },
+      };
+      throw new Error(`Unexpected collection ${name}`);
+    }));
+    stubs.push(mock.method(getFirestore(), "runTransaction", async (run) => run({
+      async get(ref) {
+        const source = ref.kind === "quota" ? quota : store;
+        const value = source.get(ref.id);
+        return {
+          exists: Boolean(value),
+          data: () => value,
+          get: (key) => value?.[key],
+        };
+      },
+      set(ref, value, options) {
+        const source = ref.kind === "quota" ? quota : store;
+        const current = source.get(ref.id) || {};
+        source.set(ref.id, options?.merge ? { ...current, ...value } : value);
+      },
+    })));
+    stubs.push(mock.method(getStorage(), "bucket", (name) => {
+      assert.equal(name, "private-test-bucket");
+      return { file: (objectName) => {
+        assert.match(objectName, /studio-users\/verified-owner\/jobs\/56565656/);
+        return file;
+      } };
+    }));
+    stubs.push(mock.method(OpenAI.prototype, "post", async (path) => {
+      assert.equal(path, "/audio/speech");
+      providerCalls++;
+      throw new Error("simulated timeout after provider acceptance");
+    }));
+
+    await assert.rejects(
+      prepareProductionJob({ userId: "verified-owner", jobId }),
+      /simulated timeout after provider acceptance/,
+    );
+    assert.equal(store.get(jobId).narrationAttemptCharged, true);
+    assert.equal(quota.values().next().value.count, 1);
+
+    await prepareProductionJob({ userId: "verified-owner", jobId });
+    assert.equal(providerCalls, 1);
+    assert.equal(store.get(jobId).status, "failed");
+    assert.deepEqual(store.get(jobId).failure, {
+      code: "narration_start_outcome_unknown",
+      retryable: false,
+    });
+    assert.equal(media, null);
+  } finally {
+    for (const stub of stubs.reverse()) stub.mock.restore();
+    for (const [key, value] of Object.entries({
+      FLOW_STUDIO_OPENAI_KEY: savedEnv.key,
+      FLOW_STUDIO_TTS_MODEL: savedEnv.model,
+      FLOW_STUDIO_TTS_VOICE: savedEnv.voice,
+      FLOW_STUDIO_MEDIA_BUCKET: savedEnv.bucket,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test("generated narration is served only through the authenticated job path", async () => {
   const jobId = "66666666-6666-4666-8666-666666666666";
   const bytes = Buffer.from("private-audio");
@@ -964,6 +1083,117 @@ test("production worker generates one private visual per scene and reuses them o
   }
 });
 
+test("production worker fails closed when a charged visual attempt has missing scene artifacts", async () => {
+  const jobId = "89898989-8989-4989-8989-898989898989";
+  const savedEnv = {
+    key: process.env.FLOW_STUDIO_OPENAI_KEY,
+    model: process.env.FLOW_STUDIO_IMAGE_MODEL,
+    quality: process.env.FLOW_STUDIO_IMAGE_QUALITY,
+    bucket: process.env.FLOW_STUDIO_MEDIA_BUCKET,
+  };
+  process.env.FLOW_STUDIO_OPENAI_KEY = "unit-test-placeholder";
+  process.env.FLOW_STUDIO_IMAGE_MODEL = "test-image-model";
+  process.env.FLOW_STUDIO_IMAGE_QUALITY = "medium";
+  process.env.FLOW_STUDIO_MEDIA_BUCKET = "private-test-bucket";
+
+  const store = new Map([[jobId, {
+    userId: "verified-owner",
+    projectId: "project-visual-ambiguous",
+    status: "running",
+    stage: "generating_visuals",
+    progress: 10,
+    visualAttemptCharged: true,
+    projectSnapshot: {
+      ...productionProject,
+      production: { generateNarration: false, generateVisuals: true, generateFootage: false },
+    },
+  }]]);
+  const quota = new Map();
+  const media = new Map([
+    [`studio-users/verified-owner/jobs/${jobId}/scene-00.webp`, Buffer.from("first-scene")],
+  ]);
+  let providerCalls = 0;
+  const stubs = [];
+  try {
+    stubs.push(mock.method(getFirestore(), "collection", (name) => {
+      if (name === "studio_users") return {
+        doc(userId) {
+          assert.equal(userId, "verified-owner");
+          return {
+            collection(child) {
+              assert.equal(child, "production_jobs");
+              return { doc(id) {
+                return {
+                  id,
+                  kind: "job",
+                  async set(value, options) {
+                    const current = store.get(id) || {};
+                    store.set(id, options?.merge ? { ...current, ...value } : value);
+                  },
+                };
+              } };
+            },
+          };
+        },
+      };
+      if (name === "studio_image_usage") return {
+        doc(id) { return { id, kind: "quota" }; },
+      };
+      throw new Error(`Unexpected collection ${name}`);
+    }));
+    stubs.push(mock.method(getFirestore(), "runTransaction", async (run) => run({
+      async get(ref) {
+        const source = ref.kind === "quota" ? quota : store;
+        const value = source.get(ref.id);
+        return {
+          exists: Boolean(value),
+          data: () => value,
+          get: (key) => value?.[key],
+        };
+      },
+      set(ref, value, options) {
+        const source = ref.kind === "quota" ? quota : store;
+        const current = source.get(ref.id) || {};
+        source.set(ref.id, options?.merge ? { ...current, ...value } : value);
+      },
+    })));
+    stubs.push(mock.method(getStorage(), "bucket", (name) => {
+      assert.equal(name, "private-test-bucket");
+      return {
+        file(objectName) {
+          return {
+            async exists() { return [media.has(objectName)]; },
+          };
+        },
+      };
+    }));
+    stubs.push(mock.method(OpenAI.prototype, "post", async () => {
+      providerCalls++;
+      throw new Error("provider must not be called for an ambiguous replay");
+    }));
+
+    await prepareProductionJob({ userId: "verified-owner", jobId });
+    assert.equal(providerCalls, 0);
+    assert.equal(store.get(jobId).status, "failed");
+    assert.deepEqual(store.get(jobId).failure, {
+      code: "visual_start_outcome_unknown",
+      retryable: false,
+    });
+    assert.equal(quota.size, 0);
+  } finally {
+    for (const stub of stubs.reverse()) stub.mock.restore();
+    for (const [key, value] of Object.entries({
+      FLOW_STUDIO_OPENAI_KEY: savedEnv.key,
+      FLOW_STUDIO_IMAGE_MODEL: savedEnv.model,
+      FLOW_STUDIO_IMAGE_QUALITY: savedEnv.quality,
+      FLOW_STUDIO_MEDIA_BUCKET: savedEnv.bucket,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test("generated scene visuals are served only through the authenticated job path", async () => {
   const jobId = "99999999-9999-4999-8999-999999999999";
   const bytes = Buffer.from("private-scene-image");
@@ -1019,6 +1249,13 @@ test("generated scene visuals are served only through the authenticated job path
   }
 });
 
+
+test("paid media replay decisions reuse durable artifacts and fail closed without them", () => {
+  assert.equal(decidePaidArtifactAttempt(false, false), "start");
+  assert.equal(decidePaidArtifactAttempt(true, false), "unknown");
+  assert.equal(decidePaidArtifactAttempt(false, true), "reuse");
+  assert.equal(decidePaidArtifactAttempt(true, true), "reuse");
+});
 
 test("Veo attempt decisions never resubmit an ambiguous paid provider start", () => {
   const now = Date.now();
