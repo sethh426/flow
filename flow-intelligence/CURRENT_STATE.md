@@ -1,4 +1,4 @@
-# Current State — 2026-11-29
+# Current State — 2026-12-01
 
 ## Veo provider-start idempotency guard — 2026-11-28 (review candidate)
 
@@ -30,6 +30,35 @@ verification, real video export, and DeepScan. This remains source-only on an
 isolated branch: no live Vertex request, signed-in production job, Firebase
 deployment, or production capability has been verified. The OVH sidecar's
 `productionJobs` status remains a separate deployment boundary.
+
+
+## Paid synchronous media retry guard — 2026-12-01 (review candidate)
+
+The Veo start guard now also covers the Firebase worker's synchronous paid
+OpenAI media requests. Scene visuals use deterministic private GCS object
+names: if all expected scene artifacts exist, the worker reuses them; if the
+image quota was charged but any expected artifact is missing, the job fails
+with non-retryable `visual_start_outcome_unknown` instead of generating that
+scene again. Narration follows the same rule for its private MP3 object and
+fails with non-retryable `narration_start_outcome_unknown` when a prior
+charged attempt has no durable artifact. This deliberately prefers manual
+reconciliation over another potentially billable request when the provider's
+acceptance outcome is ambiguous.
+
+Regression coverage includes a simulated TTS timeout after provider
+acceptance, a partially persisted scene set, and pure start/reuse/unknown
+decision cases. The selected backend build/test step passed in Recovery
+integrity run [#46712181982](https://github.com/sethh426/flow/actions/runs/46712181982);
+the full Recovery workflow was still running when this record was updated.
+The floating Studio contract and client files are unchanged.
+
+This is source-only on the review branch. No live Vertex/OpenAI request,
+signed-in production job, Firebase/OVH deployment, or production capability
+was verified. The OVH sidecar source continues to report
+`productionJobs: false`; the live endpoint could not be reached from this
+environment. Haimaker was not called because its advertised free window ended
+November 1 and no model budget is verified. The OpenHands controller checkout
+remains untouched because the registered engineering device is offline.
 
 # Historical current state — 2026-10-26
 
