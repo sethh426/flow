@@ -162,7 +162,7 @@ export async function runStudioSchedulerTick(): Promise<void> {
       if (!/^[a-f0-9]{64}$/.test(user)) continue;
       const dir = join(runsRoot, user);
       for (const name of readdirSync(dir)) {
-        if (!/^[0-9a-f-]{36}\\.json$/.test(name)) continue;
+        if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
         const path = join(dir, name), id = name.slice(0, -5);
         let data: RecordData;
         try { data = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
