@@ -1,10 +1,11 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
-const { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } = require("node:fs");
+const { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } = require("node:fs");
 const { createHash, randomUUID } = require("node:crypto");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { Readable } = require("node:stream");
 const { execFileSync } = require("node:child_process");
 const { SignJWT, importPKCS8 } = require("jose");
 const routeStore = mkdtempSync(join(tmpdir(), "flow-route-tools-"));
@@ -211,5 +212,94 @@ test("server production only accepts a decodable 720p vertical MP4 with expected
     await assert.rejects(verifyStudioVideo(corrupt, 15, false), /video probe failed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("OVH render queue survives a process restart, rejects duplicate approval, and caps crash recovery", { timeout: 60000 }, async () => {
+  const uid = "scheduler-recovery-owner";
+  const ownerDir = join(routeStore, "workflow-runs", createHash("sha256").update(uid).digest("hex"));
+  mkdirSync(ownerDir, { recursive: true, mode: 0o700 });
+  const brief = {
+    prompt: "Show a coffee mug", kind: "video", platform: "TikTok / Reels",
+    tone: "Warm & personal", duration: 15, look: "ember",
+    narrationMode: "script", visualMode: "local", footageMode: "local",
+  };
+  const creative = {
+    title: "Coffee mug", hook: "Coffee mug", alternateHooks: ["A mug", "Coffee time"],
+    caption: "A coffee mug.", hashtags: [],
+    scenes: [1, 2, 3].map((i) => ({
+      label: "Scene " + i, text: "Coffee mug " + i, narration: "", direction: "Show mug.",
+    })),
+    workflow: [{ title: "Review", detail: "Check the finished video.", requiresApproval: false }],
+  };
+  const request = (scheduledAt) => {
+    const req = Readable.from([JSON.stringify({ approved: true, expectedVersion: 1, scheduledAt })]);
+    req.method = "POST";
+    const res = {
+      code: 0,
+      body: "",
+      writeHead(code) { this.code = code; return this; },
+      end(body) { this.body = String(body || ""); },
+    };
+    return { req, res };
+  };
+  try {
+    const { handleStudioAction } = require("../dist/studio-actions");
+    const scheduledId = randomUUID();
+    const scheduledPath = join(ownerDir, scheduledId + ".json");
+    writeFileSync(scheduledPath, JSON.stringify({ executionId: scheduledId, version: 1, brief, creative }), { mode: 0o600 });
+    const scheduledAt = new Date(Date.now() + 120_000).toISOString();
+    const firstApproval = request(scheduledAt);
+    await handleStudioAction(firstApproval.req, firstApproval.res, uid, scheduledId, "render");
+    assert.equal(firstApproval.res.code, 202);
+    const scheduledRecord = JSON.parse(readFileSync(scheduledPath, "utf8"));
+    assert.equal(scheduledRecord.production.status, "scheduled");
+    const replay = request(scheduledAt);
+    await handleStudioAction(replay.req, replay.res, uid, scheduledId, "render");
+    assert.equal(replay.res.code, 409);
+    assert.deepEqual(JSON.parse(readFileSync(scheduledPath, "utf8")).production, scheduledRecord.production);
+
+    const recoveredId = randomUUID();
+    const recoveredPath = join(ownerDir, recoveredId + ".json");
+    writeFileSync(recoveredPath, JSON.stringify({
+      executionId: recoveredId, version: 1, brief, creative,
+      production: {
+        status: "running", stage: "encoding", approvedAt: new Date().toISOString(),
+        scheduledAt: null, version: 1, attempts: 1,
+      },
+    }), { mode: 0o600 });
+    const runTick = "require('./dist/studio-actions').runStudioSchedulerTick().then(() => process.exit(0)).catch((error) => { console.error(error); process.exit(1); });";
+    execFileSync(process.execPath, ["-e", runTick], {
+      env: { ...process.env, FLOW_STUDIO_USAGE_DIR: routeStore },
+      timeout: 60_000,
+    });
+    const recovered = JSON.parse(readFileSync(recoveredPath, "utf8"));
+    assert.equal(recovered.production.status, "completed");
+    assert.equal(recovered.production.stage, "ready");
+    assert.equal(recovered.production.attempts, 2);
+    assert.equal(existsSync(join(ownerDir, recoveredId + ".mp4")), true);
+
+    const exhaustedId = randomUUID();
+    const exhaustedPath = join(ownerDir, exhaustedId + ".json");
+    writeFileSync(exhaustedPath, JSON.stringify({
+      executionId: exhaustedId, version: 1, brief, creative,
+      production: {
+        status: "running", stage: "encoding", approvedAt: new Date().toISOString(),
+        scheduledAt: null, version: 1, attempts: 3,
+      },
+    }), { mode: 0o600 });
+    execFileSync(process.execPath, ["-e", runTick], {
+      env: { ...process.env, FLOW_STUDIO_USAGE_DIR: routeStore },
+      timeout: 60_000,
+    });
+    const exhausted = JSON.parse(readFileSync(exhaustedPath, "utf8"));
+    assert.equal(exhausted.production.status, "failed");
+    assert.equal(exhausted.production.stage, "failed");
+    assert.equal(exhausted.production.failureCode, "worker_recovery_limit");
+    assert.equal(exhausted.production.attempts, 3);
+    assert.equal(existsSync(join(ownerDir, exhaustedId + ".mp4")), false);
+  } finally {
+    rmSync(ownerDir, { recursive: true, force: true });
   }
 });
