@@ -222,7 +222,7 @@ test("OVH render queue survives a process restart, rejects duplicate approval, a
   mkdirSync(ownerDir, { recursive: true, mode: 0o700 });
   const brief = {
     prompt: "Show a coffee mug", kind: "video", platform: "TikTok / Reels",
-    tone: "Warm & personal", duration: 6, look: "ember",
+    tone: "Warm & personal", duration: 15, look: "ember",
     narrationMode: "script", visualMode: "local", footageMode: "local",
   };
   const creative = {
