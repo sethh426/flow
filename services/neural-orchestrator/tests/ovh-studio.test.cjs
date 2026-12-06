@@ -231,7 +231,11 @@ test("OVH render queue survives a process restart, rejects duplicate approval, a
     scenes: [1, 2, 3].map((i) => ({
       label: "Scene " + i, text: "Coffee mug " + i, narration: "", direction: "Show mug.",
     })),
-    workflow: [{ title: "Review", detail: "Check the finished video.", requiresApproval: false }],
+    workflow: [
+      { title: "Draft", detail: "Prepare the render.", requiresApproval: false },
+      { title: "Review", detail: "Check the finished video.", requiresApproval: true },
+      { title: "Approve", detail: "Approve the completed draft.", requiresApproval: true },
+    ],
   };
   const request = (scheduledAt) => {
     const req = Readable.from([JSON.stringify({ approved: true, expectedVersion: 1, scheduledAt })]);
