@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -10,9 +10,10 @@ import { savedMediaAt } from "./studio-media";
 const root = process.env.FLOW_STUDIO_USAGE_DIR || "/var/lib/flow-studio";
 const runsRoot = join(root, "workflow-runs");
 const idPattern = /^[0-9a-f-]{36}$/;
-type Production = { status: "scheduled" | "queued" | "running" | "completed" | "failed"; stage?: "waiting" | "checking_media" | "encoding" | "verifying" | "ready" | "failed"; approvedAt: string; scheduledAt: string | null; startedAt?: string; completedAt?: string; failure?: string; version: number };
+type Production = { status: "scheduled" | "queued" | "running" | "completed" | "failed"; stage?: "waiting" | "checking_media" | "encoding" | "verifying" | "ready" | "failed"; approvedAt: string; scheduledAt: string | null; startedAt?: string; lastAttemptAt?: string; completedAt?: string; failure?: string; failureCode?: string; attempts?: number; version: number };
 type RecordData = { executionId: string; version: number; brief: unknown; creative: unknown; production?: Production };
 let active = false;
+const MAX_RENDER_ATTEMPTS = 3;
 
 function respond(res: ServerResponse, status: number, body: object): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -23,9 +24,23 @@ function paths(uid: string, id: string) {
   return { dir, record: join(dir, id + ".json"), video: join(dir, id + ".mp4") };
 }
 function save(path: string, data: RecordData) {
+  const directory = dirname(path);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = path + "." + randomUUID() + ".tmp";
-  writeFileSync(temporary, JSON.stringify(data), { mode: 0o600 });
+  const fileDescriptor = openSync(temporary, "wx", 0o600);
+  try {
+    writeFileSync(fileDescriptor, JSON.stringify(data));
+    fsyncSync(fileDescriptor);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  } finally {
+    closeSync(fileDescriptor);
+  }
   renameSync(temporary, path);
+  const directoryDescriptor = openSync(directory, "r");
+  try { fsyncSync(directoryDescriptor); }
+  finally { closeSync(directoryDescriptor); }
 }
 async function readBody(req: IncomingMessage) {
   let raw = "";
@@ -138,53 +153,81 @@ export async function renderStudioVideo(path: string, output: string, data: Reco
     rmSync(output + ".tmp.mp4", { force: true });
   }
 }
-function tick() {
+export async function runStudioSchedulerTick(): Promise<void> {
   if (active) return;
   active = true;
-  void (async () => {
-    try {
-      if (!existsSync(runsRoot)) return;
-      for (const user of readdirSync(runsRoot)) {
-        if (!/^[a-f0-9]{64}$/.test(user)) continue;
-        const dir = join(runsRoot, user);
-        for (const name of readdirSync(dir)) {
-          if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
-          const path = join(dir, name), id = name.slice(0, -5);
-          let data: RecordData;
-          try { data = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
-          const production = data.production;
-          if (!production || !["queued", "scheduled", "running"].includes(production.status)) continue;
-          if (production.status === "scheduled" && Date.parse(production.scheduledAt || "") > Date.now()) continue;
-          if (production.status === "running" && existsSync(join(dir, id + ".mp4"))) {
-            try {
-              await verifyStudioVideo(join(dir, id + ".mp4"), briefSchema.parse(data.brief).duration, Boolean(savedMediaAt(dir, id).audio));
-              production.status = "completed"; production.stage = "ready";
-              production.completedAt = new Date().toISOString(); save(path, data); continue;
-            } catch {
-              rmSync(join(dir, id + ".mp4"), { force: true });
-            }
-          }
-          production.status = "running"; production.stage = "checking_media";
-          production.startedAt = new Date().toISOString(); save(path, data);
+  try {
+    if (!existsSync(runsRoot)) return;
+    for (const user of readdirSync(runsRoot)) {
+      if (!/^[a-f0-9]{64}$/.test(user)) continue;
+      const dir = join(runsRoot, user);
+      for (const name of readdirSync(dir)) {
+        if (!/^[0-9a-f-]{36}\.json$/.test(name)) continue;
+        const path = join(dir, name), id = name.slice(0, -5);
+        let data: RecordData;
+        try { data = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
+        const production = data.production;
+        if (!production || !["queued", "scheduled", "running"].includes(production.status)) continue;
+        if (production.status === "scheduled" && Date.parse(production.scheduledAt || "") > Date.now()) continue;
+        const videoPath = join(dir, id + ".mp4");
+        if (production.status === "running" && existsSync(videoPath)) {
           try {
-            await renderStudioVideo(path, join(dir, id + ".mp4"), data, (stage) => {
-              production.stage = stage; save(path, data);
-            });
-            production.status = "completed"; production.stage = "ready";
+            await verifyStudioVideo(videoPath, briefSchema.parse(data.brief).duration, Boolean(savedMediaAt(dir, id).audio));
+            production.status = "completed";
+            production.stage = "ready";
             production.completedAt = new Date().toISOString();
-          } catch (error) {
-            console.error("Studio server render failed", error instanceof Error ? error.message : "unknown");
-            production.status = "failed"; production.stage = "failed";
-            production.failure = error instanceof Error && error.message.startsWith("Audio is longer")
-              ? error.message : "Server video production failed. Try a new draft.";
+            save(path, data);
+            continue;
+          } catch {
+            rmSync(videoPath, { force: true });
           }
-          save(path, data);
-          return;
         }
+        const previousAttempts = Number.isSafeInteger(production.attempts) && Number(production.attempts) >= 0
+          ? Number(production.attempts)
+          : production.status === "running" ? 1 : 0;
+        if (production.status === "running" && previousAttempts >= MAX_RENDER_ATTEMPTS) {
+          production.status = "failed";
+          production.stage = "failed";
+          production.failureCode = "worker_recovery_limit";
+          production.failure = "The render worker restarted too many times before saving a verified video. Create a new draft to try again.";
+          save(path, data);
+          continue;
+        }
+        const now = new Date().toISOString();
+        production.status = "running";
+        production.stage = "checking_media";
+        production.attempts = previousAttempts + 1;
+        production.startedAt ||= now;
+        production.lastAttemptAt = now;
+        save(path, data);
+        try {
+          await renderStudioVideo(path, videoPath, data, (stage) => {
+            production.stage = stage;
+            save(path, data);
+          });
+          production.status = "completed";
+          production.stage = "ready";
+          production.completedAt = new Date().toISOString();
+        } catch (error) {
+          console.error("Studio server render failed", error instanceof Error ? error.message : "unknown");
+          production.status = "failed";
+          production.stage = "failed";
+          production.failureCode = "render_failed";
+          production.failure = error instanceof Error && error.message.startsWith("Audio is longer")
+            ? error.message : "Server video production failed. Try a new draft.";
+        }
+        save(path, data);
+        return;
       }
-    } catch (error) { console.error("Studio schedule scan failed", error instanceof Error ? error.message : "unknown"); }
-    finally { active = false; }
-  })();
+    }
+  } catch (error) {
+    console.error("Studio schedule scan failed", error instanceof Error ? error.message : "unknown");
+  } finally {
+    active = false;
+  }
+}
+function tick(): void {
+  void runStudioSchedulerTick();
 }
 export function startStudioScheduler() {
   setInterval(tick, 10_000).unref();
